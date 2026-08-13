@@ -25,7 +25,11 @@ from torchao.quantization.quantize_.common import (
     _choose_quant_func_and_quantize_tensor,
 )
 from torchao.quantization.quantize_.workflows.float8.kernels import (
+    _rowwise_scaled_linear_sparse_cutedsl,
     _to_sparse_semi_structured_cutedsl,
+)
+from torchao.quantization.quantize_.workflows.float8.sparse_backend import (
+    SparseBackend,
 )
 from torchao.quantization.utils import get_block_size
 from torchao.utils import (
@@ -67,6 +71,7 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
     optional_tensor_attribute_names = [
         "block_size",
         "act_quant_kwargs",
+        "_sparse_linear_backend",
         "dtype",
     ]
 
@@ -77,6 +82,7 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         scale: torch.Tensor,
         block_size: Optional[List[int]] = None,
         act_quant_kwargs: Optional[QuantizeTensorToFloat8Kwargs] = None,
+        _sparse_linear_backend: SparseBackend = SparseBackend.LEGACY,
         dtype: Optional[torch.dtype] = None,
     ):
         shape = qdata.shape[0], 2 * qdata.shape[1]
@@ -94,6 +100,7 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         scale: torch.Tensor,
         block_size: Optional[List[int]] = None,
         act_quant_kwargs: Optional[QuantizeTensorToFloat8Kwargs] = None,
+        _sparse_linear_backend: SparseBackend = SparseBackend.LEGACY,
         dtype: Optional[torch.dtype] = None,
     ):
         super().__init__()
@@ -102,6 +109,19 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         self.scale = scale
         self.block_size = block_size
         self.act_quant_kwargs = act_quant_kwargs
+        self._sparse_linear_backend = SparseBackend(_sparse_linear_backend)
+
+    @classmethod
+    def __tensor_unflatten__(
+        cls, tensor_data_dict, tensor_attributes, outer_size, outer_stride
+    ):
+        if "_sparse_linear_backend" not in tensor_attributes:
+            tensor_attributes = tensor_attributes | {
+                "_sparse_linear_backend": SparseBackend.LEGACY
+            }
+        return super().__tensor_unflatten__(
+            tensor_data_dict, tensor_attributes, outer_size, outer_stride
+        )
 
     def __repr__(self):
         return (
@@ -148,7 +168,8 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         hp_value_lb: Optional[float] = None,
         hp_value_ub: Optional[float] = None,
         act_quant_kwargs: Optional[QuantizeTensorToFloat8Kwargs] = None,
-        sparse_conversion_backend: str = "legacy",
+        sparse_conversion_backend: SparseBackend = SparseBackend.LEGACY,
+        sparse_linear_backend: SparseBackend = SparseBackend.LEGACY,
     ):
         block_size = get_block_size(hp_tensor.shape, granularity)
         block_size = list(block_size)
@@ -177,9 +198,10 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         )
         assert hp_value_lb is None, "CUTLASS sparse kernel does not support hp_value_lb"
 
-        if sparse_conversion_backend == "cutedsl":
+        sparse_conversion_backend = SparseBackend(sparse_conversion_backend)
+        if sparse_conversion_backend is SparseBackend.CUTEDSL:
             qdata, sparse_metadata = _to_sparse_semi_structured_cutedsl(data)
-        elif sparse_conversion_backend == "legacy":
+        elif sparse_conversion_backend is SparseBackend.LEGACY:
             qdata, sparse_metadata = to_sparse_semi_structured_cutlass_sm9x_f8(data)
         else:
             raise ValueError(
@@ -192,6 +214,7 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
             scale,
             block_size=block_size,
             act_quant_kwargs=act_quant_kwargs,
+            _sparse_linear_backend=sparse_linear_backend,
             dtype=hp_dtype,
         )
 
@@ -227,9 +250,24 @@ def _(func, types, args, kwargs):
     weight_meta = weight_tensor.sparse_metadata
     weight_scale = weight_tensor.scale.squeeze(1)
     out_dtype = input_tensor.dtype
+    sparse_linear_backend = weight_tensor._sparse_linear_backend
 
-    out = rowwise_scaled_linear_sparse_cutlass_f8f8(
-        input, input_scale, weight, weight_meta, weight_scale, bias, out_dtype
+    sparse_linear_backend = SparseBackend(sparse_linear_backend)
+    if sparse_linear_backend is SparseBackend.CUTEDSL:
+        linear_op = _rowwise_scaled_linear_sparse_cutedsl
+    elif sparse_linear_backend is SparseBackend.LEGACY:
+        linear_op = rowwise_scaled_linear_sparse_cutlass_f8f8
+    else:
+        raise ValueError(f"Unsupported sparse linear backend: {sparse_linear_backend}")
+
+    out = linear_op(
+        input,
+        input_scale,
+        weight,
+        weight_meta,
+        weight_scale,
+        bias,
+        out_dtype,
     )
     return out
 
