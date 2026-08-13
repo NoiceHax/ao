@@ -26,6 +26,7 @@ from torchao.quantization.quant_api import (
 )
 from torchao.quantization.quantize_.workflows import (
     Float8PackingFormat,
+    SparseBackend,
 )
 from torchao.quantization.quantize_.workflows.float8.float8_sparse_2x4_2d_data_2d_metadata_tensor import (
     Float8Sparse2x4_2DData2DMetadataTensor,
@@ -109,7 +110,19 @@ class TestFloat8Sparse2x4_2DData2DMetadataTensor(common_utils.TestCase):
             None,
         )
 
-        self.assertEqual(tensor._sparse_linear_backend, "legacy")
+        self.assertEqual(tensor._sparse_linear_backend, SparseBackend.CUTEDSL)
+
+    def test_config_sparse_backend_default(self):
+        config = Float8DynamicActivationFloat8WeightConfig(
+            version=2,
+            packing_format=Float8PackingFormat.SPARSE_2D_DATA_2D_METADATA,
+            granularity=PerRow(),
+        )
+        self.assertEqual(config.sparse_backend, SparseBackend.CUTEDSL)
+
+    def test_config_sparse_backend_rejects_unknown(self):
+        with self.assertRaises(ValueError):
+            SparseBackend("nonesuch")
 
     @unittest.skipIf(not _is_sm90a(), "Need SM90a to run")
     @unittest.skipIf(not torch.cuda.is_available(), "Need CUDA available")
@@ -211,7 +224,13 @@ class TestFloat8Sparse2x4_2DData2DMetadataTensor(common_utils.TestCase):
     @unittest.skipIf(not is_sm_at_least_90(), "Need H100 to run")
     @unittest.skipIf(not torch.cuda.is_available(), "Need CUDA available")
     @common_utils.parametrize("compile", [True, False])
-    def test_fp8_cutlass_sparse(self, compile):
+    @common_utils.parametrize("backend", list(SparseBackend))
+    def test_fp8_cutlass_sparse(self, backend, compile):
+        if backend is SparseBackend.CUTEDSL and not _cutedsl_runtime_available():
+            self.skipTest("CuTeDSL runtime unavailable")
+        self._fp8_cutlass_sparse_body(backend, compile)
+
+    def _fp8_cutlass_sparse_body(self, backend, compile):
         with torch.inference_mode():
             input = torch.rand((256, 256), dtype=torch.bfloat16, device="cuda")
             model = (
@@ -240,6 +259,7 @@ class TestFloat8Sparse2x4_2DData2DMetadataTensor(common_utils.TestCase):
                     version=2,
                     packing_format=Float8PackingFormat.SPARSE_2D_DATA_2D_METADATA,
                     granularity=PerRow(),
+                    sparse_backend=backend,
                 ),
             )
             if compile:

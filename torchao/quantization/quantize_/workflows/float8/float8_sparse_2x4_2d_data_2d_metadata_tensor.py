@@ -43,7 +43,6 @@ __all__ = [
 
 aten = torch.ops.aten
 
-
 from .float8_tensor import QuantizeTensorToFloat8Kwargs
 
 
@@ -82,7 +81,7 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         scale: torch.Tensor,
         block_size: Optional[List[int]] = None,
         act_quant_kwargs: Optional[QuantizeTensorToFloat8Kwargs] = None,
-        _sparse_linear_backend: SparseBackend = SparseBackend.LEGACY,
+        _sparse_linear_backend: Optional[SparseBackend] = None,
         dtype: Optional[torch.dtype] = None,
     ):
         shape = qdata.shape[0], 2 * qdata.shape[1]
@@ -100,7 +99,7 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         scale: torch.Tensor,
         block_size: Optional[List[int]] = None,
         act_quant_kwargs: Optional[QuantizeTensorToFloat8Kwargs] = None,
-        _sparse_linear_backend: SparseBackend = SparseBackend.LEGACY,
+        _sparse_linear_backend: Optional[SparseBackend] = None,
         dtype: Optional[torch.dtype] = None,
     ):
         super().__init__()
@@ -109,7 +108,11 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         self.scale = scale
         self.block_size = block_size
         self.act_quant_kwargs = act_quant_kwargs
-        self._sparse_linear_backend = SparseBackend(_sparse_linear_backend)
+        self._sparse_linear_backend = SparseBackend(
+            SparseBackend.CUTEDSL
+            if _sparse_linear_backend is None
+            else _sparse_linear_backend
+        )
 
     @classmethod
     def __tensor_unflatten__(
@@ -117,7 +120,7 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
     ):
         if "_sparse_linear_backend" not in tensor_attributes:
             tensor_attributes = tensor_attributes | {
-                "_sparse_linear_backend": SparseBackend.LEGACY
+                "_sparse_linear_backend": SparseBackend.CUTEDSL
             }
         return super().__tensor_unflatten__(
             tensor_data_dict, tensor_attributes, outer_size, outer_stride
@@ -168,8 +171,8 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         hp_value_lb: Optional[float] = None,
         hp_value_ub: Optional[float] = None,
         act_quant_kwargs: Optional[QuantizeTensorToFloat8Kwargs] = None,
-        sparse_conversion_backend: SparseBackend = SparseBackend.LEGACY,
-        sparse_linear_backend: SparseBackend = SparseBackend.LEGACY,
+        sparse_conversion_backend: Optional[SparseBackend] = None,
+        sparse_linear_backend: Optional[SparseBackend] = None,
     ):
         block_size = get_block_size(hp_tensor.shape, granularity)
         block_size = list(block_size)
@@ -198,6 +201,8 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         )
         assert hp_value_lb is None, "CUTLASS sparse kernel does not support hp_value_lb"
 
+        if sparse_conversion_backend is None:
+            sparse_conversion_backend = SparseBackend.CUTEDSL
         sparse_conversion_backend = SparseBackend(sparse_conversion_backend)
         if sparse_conversion_backend is SparseBackend.CUTEDSL:
             qdata, sparse_metadata = _to_sparse_semi_structured_cutedsl(data)
