@@ -24,6 +24,9 @@ from torchao.quantization.quant_primitives import (
 from torchao.quantization.quantize_.common import (
     _choose_quant_func_and_quantize_tensor,
 )
+from torchao.quantization.quantize_.workflows.float8.kernels import (
+    _to_sparse_semi_structured_cutedsl,
+)
 from torchao.quantization.utils import get_block_size
 from torchao.utils import (
     TorchAOBaseTensor,
@@ -145,6 +148,7 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         hp_value_lb: Optional[float] = None,
         hp_value_ub: Optional[float] = None,
         act_quant_kwargs: Optional[QuantizeTensorToFloat8Kwargs] = None,
+        sparse_conversion_backend: str = "legacy",
     ):
         block_size = get_block_size(hp_tensor.shape, granularity)
         block_size = list(block_size)
@@ -173,8 +177,14 @@ class Float8Sparse2x4_2DData2DMetadataTensor(TorchAOBaseTensor):
         )
         assert hp_value_lb is None, "CUTLASS sparse kernel does not support hp_value_lb"
 
-        # Use CUTLASS rowwise fp8 + 2:4 sparse mm kernel
-        qdata, sparse_metadata = to_sparse_semi_structured_cutlass_sm9x_f8(data)
+        if sparse_conversion_backend == "cutedsl":
+            qdata, sparse_metadata = _to_sparse_semi_structured_cutedsl(data)
+        elif sparse_conversion_backend == "legacy":
+            qdata, sparse_metadata = to_sparse_semi_structured_cutlass_sm9x_f8(data)
+        else:
+            raise ValueError(
+                f"Unsupported sparse conversion backend: {sparse_conversion_backend}"
+            )
 
         return Float8Sparse2x4_2DData2DMetadataTensor(
             qdata,
